@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Lagoon Roller</title>
+<style>
+  :root{
+    --sky-top:#0e2f4f;
+    --sky-bot:#1c5a8a;
+    --plank-a:#c98a4b;
+    --plank-b:#a5652b;
+    --plank-edge:#7a4520;
+    --gem:#ffd23f;
+    --gem-hi:#fff6cf;
+    --ball-a:#ff6b6b;
+    --ball-b:#c81e5c;
+    --hud-bg:rgba(8,20,32,0.55);
+    --text:#f4f1ea;
+    --accent:#38d9d9;
+  }
+  html,body{
+    margin:0; padding:0; overflow:hidden; height:100%; width:100%;
+    background: linear-gradient(180deg,var(--sky-top),var(--sky-bot));
+    font-family: 'Trebuchet MS', 'Segoe UI', sans-serif;
+    touch-action:none;
+    -webkit-user-select:none; user-select:none;
+  }
+  #game{ display:block; width:100vw; height:100vh; }
+
+  #hud{
+    position:fixed; top:0; left:0; right:0;
+    display:flex; justify-content:space-between; align-items:flex-start;
+    padding:14px 18px; box-sizing:border-box;
+    pointer-events:none;
+    color:var(--text);
+    font-weight:700;
+    letter-spacing:0.5px;
+    text-shadow: 0 2px 6px rgba(0,0,0,0.5);
+    z-index:5;
+    gap:8px;
+  }
+  .pill{
+    background:var(--hud-bg);
+    border:1px solid rgba(255,255,255,0.12);
+    border-radius:999px;
+    padding:8px 16px;
+    backdrop-filter: blur(4px);
+    display:flex; align-items:center; gap:8px;
+    font-size:15px;
+    white-space:nowrap;
+  }
+  .gem-icon{
+    width:14px;height:14px;border-radius:3px;
+    background: radial-gradient(circle at 30% 30%, var(--gem-hi), var(--gem) 60%, #b8860b);
+    transform: rotate(45deg);
+    display:inline-block;
+  }
+  #title-badge{
+    font-size:13px;
+    opacity:0.85;
+    font-weight:600;
+    letter-spacing:1.5px;
+    text-transform:uppercase;
+    align-self:center;
+  }
+
+  #msg-overlay{
+    position:fixed; inset:0;
+    display:none;
+    align-items:center; justify-content:center;
+    background:rgba(6,16,28,0.72);
+    z-index:20;
+    flex-direction:column;
+    text-align:center;
+    color:var(--text);
+    padding:20px; box-sizing:border-box;
+  }
+  #msg-overlay h1{
+    font-size:clamp(28px,6vw,48px);
+    margin:0 0 8px 0;
+    background:linear-gradient(90deg,var(--gem),var(--accent));
+    -webkit-background-clip:text;
+    background-clip:text;
+    color:transparent;
+  }
+  #msg-overlay p{
+    font-size:16px; opacity:0.9; max-width:440px; margin:6px 0 22px 0; line-height:1.5;
+  }
+  #msg-overlay button{
+    font-family:inherit;
+    font-size:17px; font-weight:700;
+    padding:12px 30px;
+    border-radius:999px;
+    border:none;
+    background:linear-gradient(90deg,var(--ball-a),var(--ball-b));
+    color:white;
+    cursor:pointer;
+    box-shadow:0 6px 18px rgba(200,30,92,0.4);
+  }
+  #msg-overlay button:active{ transform:scale(0.96); }
+
+  #hint{
+    position:fixed; bottom:14px; left:0; right:0;
+    text-align:center;
+    color:var(--text);
+    opacity:0.75;
+    font-size:13px;
+    z-index:5;
+    text-shadow:0 1px 4px rgba(0,0,0,0.6);
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud">
+  <div class="pill"><span class="gem-icon"></span><span id="score">0</span></div>
+  <div id="title-badge">Lagoon Roller</div>
+  <div class="pill"><span id="levelTag">Level 1</span></div>
+  <div class="pill"><span id="lives">♥ ♥ ♥</span></div>
+</div>
+
+<div id="hint">Arrow keys / WASD · drag with mouse or finger to roll</div>
+
+<div id="msg-overlay">
+  <h1 id="msg-title">Lagoon Roller</h1>
+  <p id="msg-body">Roll across the floating bridges, dodge the coral rocks, and scoop up every gem before you run out of hearts.</p>
+  <button id="msg-btn">Start Rolling</button>
+</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  let W, H, DPR;
+  function resize(){
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W+'px'; canvas.style.height = H+'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---------- Level definitions ----------
+  // Each level is a closed-loop set of waypoints, a bridge width, and density
+  // multipliers for obstacles/gems. Levels get narrower and busier as you progress.
+  const LEVELS = [
+    {
+      name: 'Calm Cove',
+      width: 150,
+      rockFactor: 1,
+      gemFactor: 1,
+      pts: [
+        {x:0,   y:0},
+        {x:520, y:-60},
+        {x:1040,y:80},
+        {x:1420,y:520},
+        {x:1180,y:980},
+        {x:640, y:1120},
+        {x:120, y:880},
+        {x:-160,y:480},
+        {x:-60, y:120},
+        {x:0,   y:0}
+      ]
+    },
+    {
+      name: 'Twisting Tide',
+      width: 132,
+      rockFactor: 1.3,
+      gemFactor: 1.1,
+      pts: [
+        {x:0,   y:0},
+        {x:460, y:-140},
+        {x:900, y:-40},
+        {x:1180,y:340},
+        {x:980, y:760},
+        {x:560, y:940},
+        {x:140, y:760},
+        {x:-160,y:380},
+        {x:-140,y:80},
+        {x:0,   y:0}
+      ]
+    },
+    {
+      name: 'Coral Maze',
+      width: 118,
+      rockFactor: 1.6,
+      gemFactor: 1.2,
+      pts: [
+        {x:0,   y:0},
+        {x:300, y:-200},
+        {x:650, y:-80},
+        {x:950, y:-260},
+        {x:1250,y:60},
+        {x:1080,y:420},
+        {x:1300,y:700},
+        {x:980, y:940},
+        {x:560, y:820},
+        {x:260, y:980},
+        {x:-40, y:680},
+        {x:-180,y:300},
+        {x:0,   y:0}
+      ]
+    },
+    {
+      name: 'Serpent Strait',
+      width: 104,
+      rockFactor: 2,
+      gemFactor: 1.3,
+      pts: [
+        {x:0,   y:0},
+        {x:250, y:-180},
+        {x:500, y:20},
+        {x:750, y:-160},
+        {x:1000,y:40},
+        {x:1250,y:-140},
+        {x:1450,y:160},
+        {x:1250,y:420},
+        {x:1000,y:260},
+        {x:750, y:460},
+        {x:500, y:300},
+        {x:250, y:500},
+        {x:0,   y:340},
+        {x:-150,y:120},
+        {x:0,   y:0}
+      ]
+    }
+  ];
+
+  let currentLevel = 0;
+  let track = null;
+
+  function buildTrack(levelIndex){
+    const def = LEVELS[levelIndex];
+    const segs = [];
+    for(let i=0;i<def.pts.length-1;i++){
+      const p1 = def.pts[i], p2 = def.pts[i+1];
+      segs.push({x1:p1.x,y1:p1.y,x2:p2.x,y2:p2.y,width:def.width});
+    }
+    return {segs, pts:def.pts, def};
+  }
+
+  function closestPointOnSeg(px,py,seg){
+    const dx = seg.x2-seg.x1, dy = seg.y2-seg.y1;
+    const len2 = dx*dx+dy*dy;
+    let t = len2 ? ((px-seg.x1)*dx + (py-seg.y1)*dy)/len2 : 0;
+    t = Math.max(0, Math.min(1,t));
+    return {x: seg.x1+dx*t, y: seg.y1+dy*t, t};
+  }
+  function distToTrack(px,py){
+    let best = Infinity, bestSeg=null, bestPt=null;
+    for(const seg of track.segs){
+      const cp = closestPointOnSeg(px,py,seg);
+      const d = Math.hypot(px-cp.x, py-cp.y);
+      if(d < best){ best = d; bestSeg = seg; bestPt = cp; }
+    }
+    return {dist:best, seg:bestSeg, pt:bestPt};
+  }
+
+  function perp(seg){
+    const dx = seg.x2-seg.x1, dy=seg.y2-seg.y1;
+    const len = Math.hypot(dx,dy) || 1;
+    return {x:-dy/len, y:dx/len};
+  }
+  function pointAt(seg,t){
+    return {x: seg.x1+(seg.x2-seg.x1)*t, y: seg.y1+(seg.y2-seg.y1)*t};
+  }
+
+  let obstacles = [];
+  let gems = [];
+
+  function generateLevelContent(){
+    obstacles = [];
+    gems = [];
+    const def = track.def;
+    track.segs.forEach((seg,si)=>{
+      const p = perp(seg);
+      const segLen = Math.hypot(seg.x2-seg.x1, seg.y2-seg.y1);
+      const nRock = Math.max(1, Math.round((segLen/380) * def.rockFactor));
+      for(let i=0;i<nRock;i++){
+        const t = (i+0.5)/nRock + (Math.sin(si*3.1+i)*0.06);
+        const base = pointAt(seg,t);
+        const off = (Math.sin(si*7+i*2.3)>0? 1:-1) * (24+Math.random()*(seg.width*0.22));
+        obstacles.push({
+          x: base.x + p.x*off,
+          y: base.y + p.y*off,
+          r: 22 + Math.random()*9
+        });
+      }
+      const nGem = Math.max(2, Math.round((segLen/150) * def.gemFactor));
+      for(let i=0;i<nGem;i++){
+        const t = (i+0.5)/nGem;
+        const base = pointAt(seg,t);
+        const off = (i%2===0? -1:1) * (10+Math.random()*(seg.width*0.32));
+        gems.push({
+          x: base.x + p.x*off,
+          y: base.y + p.y*off,
+          taken:false,
+          spin: Math.random()*Math.PI*2
+        });
+      }
+    });
+  }
+
+  function loadLevel(levelIndex){
+    currentLevel = levelIndex;
+    track = buildTrack(levelIndex);
+    generateLevelContent();
+    ball.x = track.pts[0].x; ball.y = track.pts[0].y;
+    ball.vx = 0; ball.vy = 0; ball.falling=false; ball.fallT=0;
+    ball.safeX = ball.x; ball.safeY = ball.y;
+    camX = ball.x; camY = ball.y;
+    document.getElementById('levelTag').textContent = 'Level ' + (levelIndex+1) + ' · ' + LEVELS[levelIndex].name;
+  }
+
+  // ---------- Ball state ----------
+  const ball = {
+    x:0, y:0, vx:0, vy:0, r:18,
+    falling:false, fallT:0,
+    safeX:0, safeY:0
+  };
+
+  let score = 0;
+  let lives = 3;
+  let gameOver = false;
+  let levelCleared = false;
+  let started = false;
+  let time = 0;
+  let camX = 0, camY = 0;
+
+  // ---------- Input ----------
+  const keys = {};
+  window.addEventListener('keydown', e=>{
+    keys[e.key.toLowerCase()] = true;
+    if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase())) e.preventDefault();
+  }, {passive:false});
+  window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
+
+  let pointerActive = false;
+  let pointerBase = {x:0,y:0};
+  let pointerNow = {x:0,y:0};
+
+  function beginPointer(x,y){ pointerActive = true; pointerBase = {x,y}; pointerNow = {x,y}; }
+  function movePointer(x,y){ pointerNow = {x,y}; }
+  function endPointer(){ pointerActive = false; }
+
+  canvas.addEventListener('mousedown', e=> beginPointer(e.clientX,e.clientY));
+  window.addEventListener('mousemove', e=>{ if(pointerActive) movePointer(e.clientX,e.clientY); });
+  window.addEventListener('mouseup', endPointer);
+
+  canvas.addEventListener('touchstart', e=>{
+    const t = e.touches[0];
+    beginPointer(t.clientX,t.clientY);
+    e.preventDefault();
+  }, {passive:false});
+  canvas.addEventListener('touchmove', e=>{
+    const t = e.touches[0];
+    movePointer(t.clientX,t.clientY);
+    e.preventDefault();
+  }, {passive:false});
+  canvas.addEventListener('touchend', e=>{ endPointer(); e.preventDefault(); }, {passive:false});
+
+  function getInputVector(){
+    let ix=0, iy=0;
+    if(keys['arrowup']||keys['w']) iy -= 1;
+    if(keys['arrowdown']||keys['s']) iy += 1;
+    if(keys['arrowleft']||keys['a']) ix -= 1;
+    if(keys['arrowright']||keys['d']) ix += 1;
+    if(ix!==0||iy!==0){
+      const len = Math.hypot(ix,iy);
+      return {x:ix/len, y:iy/len, active:true};
+    }
+    if(pointerActive){
+      const dx = pointerNow.x - pointerBase.x;
+      const dy = pointerNow.y - pointerBase.y;
+      const len = Math.hypot(dx,dy);
+      if(len > 6){
+        const clamped = Math.min(len,90)/90;
+        return {x:dx/len*clamped, y:dy/len*clamped, active:true};
+      }
+    }
+    return {x:0,y:0,active:false};
+  }
+
+  // ---------- Overlay ----------
+  const overlay = document.getElementById('msg-overlay');
+  const msgTitle = document.getElementById('msg-title');
+  const msgBody = document.getElementById('msg-body');
+  const msgBtn = document.getElementById('msg-btn');
+  let pendingAction = 'start'; // 'start' | 'next' | 'restart'
+
+  function showOverlay(title, body, btnText, action){
+    msgTitle.textContent = title;
+    msgBody.textContent = body;
+    msgBtn.textContent = btnText;
+    pendingAction = action;
+    overlay.style.display = 'flex';
+  }
+  function hideOverlay(){ overlay.style.display = 'none'; }
+
+  msgBtn.addEventListener('click', ()=>{
+    if(pendingAction === 'start'){
+      started = true;
+      hideOverlay();
+    } else if(pendingAction === 'next'){
+      levelCleared = false;
+      loadLevel(currentLevel+1);
+      hideOverlay();
+    } else if(pendingAction === 'restart'){
+      resetGame();
+      hideOverlay();
+    } else if(pendingAction === 'allclear'){
+      resetGame();
+      hideOverlay();
+    }
+  });
+
+  function resetGame(){
+    score = 0; lives = 3; gameOver = false; levelCleared = false;
+    loadLevel(0);
+    updateHud();
+  }
+
+  function updateHud(){
+    document.getElementById('score').textContent = score;
+    document.getElementById('lives').innerHTML = '♥ '.repeat(Math.max(lives,0)).trim() || '&nbsp;';
+  }
+
+  // ---------- Update ----------
+  function update(dt){
+    if(!started || gameOver || levelCleared) return;
+    time += dt;
+
+    if(!ball.falling){
+      const inp = getInputVector();
+      const accel = 1400;
+      ball.vx += inp.x * accel * dt;
+      ball.vy += inp.y * accel * dt;
+
+      const fr = Math.pow(0.06, dt);
+      ball.vx *= fr; ball.vy *= fr;
+
+      const maxSpeed = 420;
+      const sp = Math.hypot(ball.vx,ball.vy);
+      if(sp > maxSpeed){ ball.vx = ball.vx/sp*maxSpeed; ball.vy = ball.vy/sp*maxSpeed; }
+
+      let nx = ball.x + ball.vx*dt;
+      let ny = ball.y + ball.vy*dt;
+
+      for(const o of obstacles){
+        const dx = nx-o.x, dy = ny-o.y;
+        const d = Math.hypot(dx,dy);
+        const minD = o.r + ball.r;
+        if(d < minD && d > 0.001){
+          const push = (minD-d);
+          nx += dx/d*push;
+          ny += dy/d*push;
+          ball.vx *= 0.55; ball.vy *= 0.55;
+        }
+      }
+
+      ball.x = nx; ball.y = ny;
+
+      const info = distToTrack(ball.x, ball.y);
+      if(info.dist <= info.seg.width/2 - ball.r*0.15){
+        ball.safeX = ball.x; ball.safeY = ball.y;
+      } else if(info.dist > info.seg.width/2 + ball.r*0.6){
+        ball.falling = true;
+        ball.fallT = 0;
+      }
+
+      for(const g of gems){
+        if(g.taken) continue;
+        if(Math.hypot(ball.x-g.x, ball.y-g.y) < ball.r+14){
+          g.taken = true;
+          score += 10;
+          updateHud();
+        }
+      }
+      if(gems.every(g=>g.taken)){
+        levelCleared = true;
+        if(currentLevel < LEVELS.length-1){
+          showOverlay(
+            LEVELS[currentLevel].name + ' Cleared!',
+            'Score so far: ' + score + '. Ready for ' + LEVELS[currentLevel+1].name + '?',
+            'Next Level', 'next'
+          );
+        } else {
+          showOverlay(
+            'All Bridges Cleared!',
+            'You rolled through every lagoon and finished with ' + score + ' points. Play again from the start?',
+            'Play Again', 'allclear'
+          );
+        }
+      }
+    } else {
+      ball.fallT += dt;
+      if(ball.fallT > 0.55){
+        ball.falling = false;
+        ball.x = ball.safeX; ball.y = ball.safeY;
+        ball.vx = 0; ball.vy = 0;
+        lives -= 1;
+        updateHud();
+        if(lives <= 0){
+          gameOver = true;
+          showOverlay('Splash! Game Over', 'You gathered ' + score + ' points before the lagoon got you. Give it another go?', 'Try Again', 'restart');
+        }
+      }
+    }
+
+    camX += (ball.x - camX) * Math.min(1, dt*4);
+    camY += (ball.y - camY) * Math.min(1, dt*4);
+  }
+
+  // ---------- Draw ----------
+  function drawWater(){
+    ctx.fillStyle = '#0a7d95';
+    ctx.fillRect(0,0,W,H);
+    ctx.save();
+    ctx.globalAlpha = 0.18;
+    ctx.strokeStyle = '#bdfcff';
+    ctx.lineWidth = 2;
+    const spacing = 46;
+    const offset = (time*22) % spacing;
+    for(let i=-2;i<H/spacing+2;i++){
+      const y = i*spacing + offset - camY*0.15%spacing;
+      ctx.beginPath();
+      for(let x=0;x<=W;x+=20){
+        const wave = Math.sin((x+camX*0.3)*0.02 + time*1.4 + i)*6;
+        if(x===0) ctx.moveTo(x, y+wave); else ctx.lineTo(x,y+wave);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function worldToScreen(x,y){
+    return { x: x - camX + W/2, y: y - camY + H/2 };
+  }
+
+  function drawTrack(){
+    ctx.save();
+    for(const seg of track.segs){
+      const p1 = worldToScreen(seg.x1,seg.y1);
+      const p2 = worldToScreen(seg.x2,seg.y2);
+      const dx = p2.x-p1.x, dy = p2.y-p1.y;
+      const len = Math.hypot(dx,dy);
+      const ang = Math.atan2(dy,dx);
+      ctx.save();
+      ctx.translate(p1.x,p1.y);
+      ctx.rotate(ang);
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      ctx.fillRect(0, -seg.width/2+8, len, seg.width);
+      const grad = ctx.createLinearGradient(0,-seg.width/2,0,seg.width/2);
+      grad.addColorStop(0,'#d79a55');
+      grad.addColorStop(0.5,'#c98a4b');
+      grad.addColorStop(1,'#a5652b');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0,-seg.width/2,len,seg.width);
+      ctx.strokeStyle = 'rgba(90,50,15,0.45)';
+      ctx.lineWidth = 3;
+      const plankGap = 26;
+      for(let x=0;x<len;x+=plankGap){
+        ctx.beginPath();
+        ctx.moveTo(x,-seg.width/2+4);
+        ctx.lineTo(x,seg.width/2-4);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#7a4520';
+      ctx.fillRect(0,-seg.width/2,len,6);
+      ctx.fillRect(0,seg.width/2-6,len,6);
+      ctx.fillStyle = '#5c3417';
+      for(let x=0;x<len;x+=70){
+        ctx.beginPath();
+        ctx.arc(x,-seg.width/2+3,5,0,Math.PI*2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x,seg.width/2-3,5,0,Math.PI*2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawObstacles(){
+    for(const o of obstacles){
+      const s = worldToScreen(o.x,o.y);
+      if(s.x<-80||s.x>W+80||s.y<-80||s.y>H+80) continue;
+      ctx.save();
+      ctx.translate(s.x,s.y);
+      ctx.beginPath();
+      ctx.ellipse(0, o.r*0.75, o.r*0.9, o.r*0.35, 0,0,Math.PI*2);
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fill();
+      const rg = ctx.createRadialGradient(-o.r*0.3,-o.r*0.3,2,0,0,o.r);
+      rg.addColorStop(0,'#9c86a3');
+      rg.addColorStop(0.6,'#6b5771');
+      rg.addColorStop(1,'#463a4d');
+      ctx.beginPath();
+      ctx.arc(0,0,o.r,0,Math.PI*2);
+      ctx.fillStyle = rg;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(-o.r*0.3,-o.r*0.35,o.r*0.32,0,Math.PI*2);
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawGems(){
+    for(const g of gems){
+      if(g.taken) continue;
+      const s = worldToScreen(g.x,g.y);
+      if(s.x<-40||s.x>W+40||s.y<-40||s.y>H+40) continue;
+      const bob = Math.sin(time*3 + g.spin)*4;
+      const squash = 0.55 + 0.45*Math.abs(Math.sin(time*2.4+g.spin));
+      ctx.save();
+      ctx.translate(s.x, s.y+bob);
+      ctx.rotate(Math.PI/4);
+      ctx.scale(squash,1);
+      const gg = ctx.createRadialGradient(-4,-4,1,0,0,14);
+      gg.addColorStop(0,'#fff6cf');
+      gg.addColorStop(0.5,'#ffd23f');
+      gg.addColorStop(1,'#c98e0a');
+      ctx.fillStyle = gg;
+      ctx.fillRect(-10,-10,20,20);
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(-10,-10,20,20);
+      ctx.restore();
+    }
+  }
+
+  function drawBall(){
+    const s = worldToScreen(ball.x,ball.y);
+    let scale = 1;
+    let alpha = 1;
+    if(ball.falling){
+      scale = Math.max(0.05, 1 - ball.fallT/0.55);
+      alpha = scale;
+    }
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(s.x,s.y);
+    ctx.scale(scale,scale);
+    ctx.beginPath();
+    ctx.ellipse(0, ball.r*0.9, ball.r*0.8, ball.r*0.3,0,0,Math.PI*2);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fill();
+    const bg = ctx.createRadialGradient(-6,-8,3,0,0,ball.r);
+    bg.addColorStop(0,'#ffb3c6');
+    bg.addColorStop(0.45,'#ff6b6b');
+    bg.addColorStop(1,'#c81e5c');
+    ctx.beginPath();
+    ctx.arc(0,0,ball.r,0,Math.PI*2);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-ball.r*0.35,-ball.r*0.4,ball.r*0.28,0,Math.PI*2);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    drawWater();
+    drawTrack();
+    drawObstacles();
+    drawGems();
+    drawBall();
+  }
+
+  // ---------- Loop ----------
+  let last = performance.now();
+  function frame(now){
+    const dt = Math.min(0.033, (now-last)/1000);
+    last = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- Boot ----------
+  loadLevel(0);
+  updateHud();
+  requestAnimationFrame(frame);
+  showOverlay('Lagoon Roller', 'Roll across the floating bridges, dodge the coral rocks, and scoop up every gem before you run out of hearts. There are 4 lagoons to clear — each one trickier than the last!', 'Start Rolling', 'start');
+})();
+</script>
+</body>
+</html>
